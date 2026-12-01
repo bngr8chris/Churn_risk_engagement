@@ -76,16 +76,57 @@ def download_dataset() -> pd.DataFrame:
 
 
 def find_target(data: pd.DataFrame) -> str | None:
+    target_names = {
+        "exited",
+        "churn",
+        "churned",
+        "churnstatus",
+        "ischurned",
+        "attrition",
+        "attrited",
+        "attritedcustomer",
+        "target",
+        "outcome",
+    }
     return next(
-        (column for column in data.columns if column.strip().lower() == "exited"),
+        (
+            column for column in data.columns
+            if "".join(character for character in column.strip().lower() if character.isalnum())
+            in target_names
+        ),
         None,
     )
 
 
-def prepare_data(data: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
-    target = find_target(data)
+def _recognized_target_mapping(
+    values: pd.Series,
+) -> dict[Any, int] | None:
+    unique_values = values.dropna().unique().tolist()
+    if len(unique_values) != 2:
+        return None
+
+    positive_labels = {"1", "true", "yes", "y", "churn", "churned", "exited", "attrited", "left"}
+    negative_labels = {"0", "false", "no", "n", "retained", "stayed", "active", "not churned"}
+    labels = [str(value).strip().lower() for value in unique_values]
+    if labels[0] in positive_labels and labels[1] in negative_labels:
+        return {unique_values[0]: 1, unique_values[1]: 0}
+    if labels[1] in positive_labels and labels[0] in negative_labels:
+        return {unique_values[0]: 0, unique_values[1]: 1}
+    return None
+
+
+def prepare_data(
+    data: pd.DataFrame,
+    target_column: str | None = None,
+    positive_value: Any = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    target = target_column or find_target(data)
     if target is None:
-        raise ValueError("The CSV must include an 'Exited' target column.")
+        raise ValueError(
+            "Choose the column that identifies churn or retention as the outcome."
+        )
+    if target not in data.columns:
+        raise ValueError(f"The selected target column '{target}' is not in the dataset.")
 
     original_rows, original_columns = data.shape
     missing_by_column = data.isna().sum()
@@ -95,14 +136,19 @@ def prepare_data(data: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
     target_missing = int(clean[target].isna().sum())
     clean = clean.dropna(subset=[target]).copy()
 
-    # Normalize the expected binary target while preserving its underlying meaning.
-    values = set(clean[target].dropna().unique())
-    if values != {0, 1} and values != {0.0, 1.0}:
+    mapping = _recognized_target_mapping(clean[target])
+    if mapping is None and positive_value is None:
         raise ValueError(
-            "The 'Exited' column must contain binary 0/1 values "
-            "(1 = churned, 0 = retained)."
+            f"Target '{target}' must have two values. Choose which value means "
+            "churn in the sidebar."
         )
-    clean[target] = clean[target].astype(int)
+    if mapping is None:
+        unique_values = clean[target].dropna().unique().tolist()
+        if positive_value not in unique_values:
+            raise ValueError("The selected positive target value is not present in the data.")
+        clean[target] = clean[target].eq(positive_value).astype(int)
+    else:
+        clean[target] = clean[target].map(mapping).astype(int)
     if target != "Exited":
         clean = clean.rename(columns={target: "Exited"})
         target = "Exited"
@@ -280,9 +326,35 @@ def show_dataset(data: pd.DataFrame, report: dict[str, Any]) -> None:
     )
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Original rows", f"{report['original_rows']:,}")
+    with col1:
+        with st.popover("About row count"):
+            st.write(
+                f"The upload contains {report['original_rows']:,} records before "
+                "duplicates and missing targets are removed."
+            )
     col2.metric("Original columns", report["original_columns"])
+    with col2:
+        with st.popover("About columns"):
+            st.write(
+                f"The source has {report['original_columns']} fields. "
+                f"{len(report['excluded'])} are excluded from model predictors "
+                "because they are identifiers or the target."
+            )
     col3.metric("Missing cells", f"{report['missing_total']:,}")
+    with col3:
+        with st.popover("About missing values"):
+            st.write(
+                "This is the count of blank cells in the original uploaded data. "
+                "Training pipelines median-impute numeric fields and mode-impute "
+                "categorical fields."
+            )
     col4.metric("Exact duplicate rows", f"{report['duplicates']:,}")
+    with col4:
+        with st.popover("About duplicates"):
+            st.write(
+                f"{report['duplicates']:,} completely repeated rows were removed "
+                "before the cleaned dataset was analyzed."
+            )
 
     with st.expander("Preprocessing audit", expanded=True):
         st.markdown(
@@ -625,6 +697,159 @@ def show_statistics(data: pd.DataFrame, results: dict[str, Any]) -> None:
     )
 
 
+def show_data_comparison(data: pd.DataFrame) -> None:
+    heading(
+        "Data Breakdown & Formula Analysis",
+        "Build multiple comparisons, review formulas, and connect patterns across variables.",
+    )
+
+    excluded = {"Exited"}
+    breakdown_columns = [
+        column for column in data.columns
+        if column not in excluded
+        and not column.strip().lower() in ID_COLUMNS
+    ]
+    if not breakdown_columns:
+        st.warning("No usable breakdown columns remain after excluding identifiers.")
+        return
+
+    st.subheader("Comparison setup")
+    primary = st.selectbox(
+        "Primary breakdown",
+        breakdown_columns,
+        key="comparison_primary",
+    )
+    numeric_columns = data.select_dtypes(include="number").columns.tolist()
+    numeric_columns = [column for column in numeric_columns if column in breakdown_columns]
+    available_secondary = ["None"] + [
+        column for column in breakdown_columns if column != primary
+    ]
+    secondary = st.selectbox(
+        "Compare across a second variable",
+        available_secondary,
+        key="comparison_secondary",
+    )
+    metric = st.selectbox(
+        "Display metric",
+        ("Churn rate", "Churned customers", "Retained customers", "Customer count"),
+        key="comparison_metric",
+    )
+
+    def prepare_group(column: str) -> pd.Series:
+        values = data[column]
+        if column in numeric_columns:
+            non_missing = values.dropna()
+            if len(non_missing) >= 5 and non_missing.nunique() >= 5:
+                try:
+                    return pd.qcut(values, q=5, duplicates="drop").astype(str)
+                except ValueError:
+                    return values.astype(str)
+        return values.astype(str)
+
+    frame = pd.DataFrame({
+        "Exited": data["Exited"],
+        "Primary": prepare_group(primary),
+    })
+    if secondary != "None":
+        frame["Secondary"] = prepare_group(secondary)
+
+    frame = frame.dropna()
+    grouped_columns = ["Primary"] + (["Secondary"] if secondary != "None" else [])
+    summary = (
+        frame.groupby(grouped_columns, observed=True, dropna=False)["Exited"]
+        .agg(
+            customers="size",
+            churned="sum",
+            retained=lambda values: int((values == 0).sum()),
+        )
+        .reset_index()
+    )
+    summary["churn_rate"] = summary["churned"] / summary["customers"]
+    summary["retained_rate"] = summary["retained"] / summary["customers"]
+
+    metric_column = {
+        "Churn rate": "churn_rate",
+        "Churned customers": "churned",
+        "Retained customers": "retained",
+        "Customer count": "customers",
+    }[metric]
+
+    st.subheader("Comparison chart")
+    if secondary != "None":
+        fig = px.bar(
+            summary,
+            x="Primary",
+            y=metric_column,
+            color="Secondary",
+            barmode="group",
+            hover_data=["customers", "churned", "retained", "churn_rate"],
+            labels={
+                "Primary": primary,
+                "Secondary": secondary,
+                "churn_rate": "Churn rate",
+                "churned": "Churned customers",
+                "retained": "Retained customers",
+                "customers": "Customer count",
+            },
+        )
+    else:
+        fig = px.bar(
+            summary,
+            x="Primary",
+            y=metric_column,
+            hover_data=["customers", "churned", "retained", "churn_rate"],
+            labels={
+                "Primary": primary,
+                "churn_rate": "Churn rate",
+                "churned": "Churned customers",
+                "retained": "Retained customers",
+                "customers": "Customer count",
+            },
+            color=metric_column,
+            color_continuous_scale="OrRd",
+        )
+    if metric == "Churn rate":
+        fig.update_yaxes(tickformat=".0%")
+    fig.update_layout(height=430, margin=dict(t=20, b=20))
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Breakdown table")
+    display = summary.rename(columns={
+        "Primary": primary,
+        "Secondary": secondary,
+        "customers": "Customer count",
+        "churned": "Churned",
+        "retained": "Retained",
+        "churn_rate": "Churn rate",
+        "retained_rate": "Retained rate",
+    })
+    st.dataframe(
+        display,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.subheader("Formula and interpretation")
+    with st.popover("What does each formula mean?", use_container_width=True):
+        st.markdown(
+            "- **Churn rate** = churned customers / total customers in each group.\n"
+            "- **Retained rate** = retained customers / total customers in each group.\n"
+            "- Numeric variables are split into up to five quantile bands for readable comparison.\n"
+            "- Compare rates and counts together; a high rate in a very small group "
+            "may not represent a strong or reliable pattern."
+        )
+    with st.expander("Formula review for the current breakdown"):
+        st.latex(r"\text{Churn Rate}_{g} = "
+                 r"\frac{\sum_{i \in g} \mathbf{1}(Exited_i=1)}{|g|}")
+        st.latex(r"\text{Retained Rate}_{g} = "
+                 r"\frac{|g|-\sum_{i \in g} \mathbf{1}(Exited_i=1)}{|g|}")
+        st.caption(
+            f"Current dimensions: {primary}"
+            + (f" crossed with {secondary}" if secondary != "None" else "")
+            + f". Displayed metric: {metric}."
+        )
+
+
 def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
     heading("Research Findings and Limitations")
     metric_frame = pd.DataFrame(results["metrics"]).T
@@ -716,9 +941,56 @@ def main() -> None:
             st.markdown(f"[Open dataset source]({DATASET_PAGE})")
             return
         st.caption(f"Loaded: {st.session_state.get('source_label', 'CSV')}")
+        candidate_targets = [
+            column for column in data.columns
+            if column.strip().lower() not in ID_COLUMNS
+            and data[column].dropna().nunique() == 2
+        ]
+        detected_target = find_target(data)
+        target_options = ["— Select outcome column —", *candidate_targets]
+        selected_target = st.selectbox(
+            "Outcome column",
+            target_options,
+            index=(
+                target_options.index(detected_target)
+                if detected_target in target_options
+                else 0
+            ),
+            help="Choose the field that indicates whether a customer churned or stayed.",
+        )
+        target_column = (
+            selected_target
+            if selected_target != "— Select outcome column —"
+            else None
+        )
+        positive_value = None
+        if target_column is not None and _recognized_target_mapping(data[target_column]) is None:
+            target_values = data[target_column].dropna().unique().tolist()
+            positive_value = st.selectbox(
+                "Which value means churn?",
+                target_values,
+                format_func=str,
+                help="The selected value is treated as churned; the other value is treated as retained.",
+            )
+        with st.popover("Upload facts", use_container_width=True):
+            st.write(f"**Rows:** {len(data):,}")
+            st.write(f"**Columns:** {len(data.columns):,}")
+            st.write(f"**Missing cells:** {int(data.isna().sum().sum()):,}")
+            st.write(f"**Duplicate rows:** {int(data.duplicated().sum()):,}")
+            if target_column is None:
+                st.warning("Select a two-value outcome column in the sidebar.")
+            else:
+                target_mapping = _recognized_target_mapping(data[target_column])
+                if target_mapping is not None:
+                    churned = int(data[target_column].map(target_mapping).fillna(0).sum())
+                else:
+                    churned = int(data[target_column].eq(positive_value).sum())
+                st.write(f"**Outcome field:** {target_column}")
+                st.write(f"**Churned records:** {churned:,}")
         pages = [
             "Research Overview",
             "Dataset Explorer",
+            "Data Breakdown & Formula Analysis",
             "Experiment 1: Churn Classification",
             "Experiment 2: Engagement & Risk",
             "Model Performance",
@@ -727,8 +999,24 @@ def main() -> None:
         ]
         page = st.radio("Navigate", pages, label_visibility="collapsed")
 
+    if target_column is None:
+        st.warning(
+            "Unable to analyze this dataset until you select a two-value outcome "
+            "column. Choose the field representing churn or retention in the sidebar."
+        )
+        if not candidate_targets:
+            st.info(
+                "No columns with exactly two non-missing values were found. "
+                "Check that the uploaded CSV contains an outcome field."
+            )
+        return
+
     try:
-        clean, report = prepare_data(data)
+        clean, report = prepare_data(
+            data,
+            target_column=target_column,
+            positive_value=positive_value,
+        )
         if clean["Exited"].nunique() != 2 or clean["Exited"].value_counts().min() < 2:
             raise ValueError(
                 "At least two examples of each Exited class are required for "
@@ -738,8 +1026,10 @@ def main() -> None:
             show_overview(clean, report)
         elif page == "Dataset Explorer":
             show_dataset(data, report)
+        elif page == "Data Breakdown & Formula Analysis":
+            show_data_comparison(clean)
         else:
-            results = train_models(data)
+            results = train_models(clean)
             if page == "Experiment 1: Churn Classification":
                 show_experiment_one(clean, results)
             elif page == "Experiment 2: Engagement & Risk":

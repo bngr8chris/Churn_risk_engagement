@@ -31,8 +31,10 @@ Use the sidebar to choose one of the following:
    If the direct download fails, download the dataset from Kaggle in your browser
    and upload the CSV here.
 
-The CSV must have a target column named `Exited` (capitalization is ignored) with
-only `0` and `1` values:
+Choose the outcome column in the sidebar. The app recognizes common names such as
+`Exited`, `Churn`, and `Attrition`; otherwise, select any column with exactly two
+non-missing values. For values other than familiar binary labels (such as `0`/`1`
+or `Yes`/`No`), choose which value represents churn:
 
 | Value | Meaning |
 | --- | --- |
@@ -45,9 +47,10 @@ relevant charts and engagement tests when present. A valid target is enough for
 the core overview and classification, but optional columns that are absent
 cannot be analyzed.
 
-After loading the file, the sidebar displays its name and provides the navigation
-menu. Uploading another file replaces the current dataset and recalculates the
-dashboard.
+After loading the file, the sidebar displays its name, upload facts, outcome
+selection, and navigation menu. The selected outcome is normalized internally to
+`Exited` (`1` = churned, `0` = retained). Uploading another file replaces the
+current dataset and recalculates the dashboard.
 
 ## 3. Understand the processing
 
@@ -158,6 +161,14 @@ than the experiment description.
 Charts accuracy, precision, recall, F1, and ROC-AUC side-by-side for all models.
 It also presents chi-square statistics, p-values, and Cramér's V for available
 engagement factors, plus the evaluation split sizes and random seed.
+
+### Data Breakdown & Formula Analysis
+
+Provides a separate comparison workspace for reviewing churn outcomes across one
+or two customer variables. Numeric variables are grouped into readable quantile
+bands. The view supports churn rate, churned-customer count, retained-customer
+count, and total-customer count, with a detailed breakdown table and the
+formula used for each calculation.
 
 ### Findings & Limitations
 
