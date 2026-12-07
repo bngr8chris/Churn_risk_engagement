@@ -21,20 +21,19 @@ the terminal when you are finished.
 
 ## 2. Load a dataset
 
-Use the sidebar to choose one of the following:
+Use the sidebar to upload one or more customer CSV files. You can compare the
+files together on the Home page and choose one file for the detailed dashboard
+sections.
 
-1. **Load Kaggle dataset** attempts to download the
-   [Bank Customer Churn Prediction dataset](https://www.kaggle.com/datasets/shantanudhakadd/bank-customer-churn-prediction)
-   directly. Network restrictions or Kaggle access requirements may prevent the
-   download.
-2. **Upload a customer CSV** lets you select a CSV file saved on your computer.
-   If the direct download fails, download the dataset from Kaggle in your browser
-   and upload the CSV here.
+If you want to use the
+[Bank Customer Churn Prediction dataset](https://www.kaggle.com/datasets/shantanudhakadd/bank-customer-churn-prediction),
+download its CSV from Kaggle in your browser and upload it. The app does not
+download datasets automatically.
 
-Choose the outcome column in the sidebar. The app recognizes common names such as
-`Exited`, `Churn`, and `Attrition`; otherwise, select any column with exactly two
-non-missing values. For values other than familiar binary labels (such as `0`/`1`
-or `Yes`/`No`), choose which value represents churn:
+For each file, choose the outcome column in its sidebar setup. The app recognizes
+common names such as `Exited`, `Churn`, and `Attrition`; otherwise, select any
+column with exactly two non-missing values. For values other than familiar binary
+labels (such as `0`/`1` or `Yes`/`No`), choose which value represents churn:
 
 | Value | Meaning |
 | --- | --- |
@@ -47,10 +46,12 @@ relevant charts and engagement tests when present. A valid target is enough for
 the core overview and classification, but optional columns that are absent
 cannot be analyzed.
 
-After loading the file, the sidebar displays its name, upload facts, outcome
-selection, and navigation menu. The selected outcome is normalized internally to
-`Exited` (`1` = churned, `0` = retained). Uploading another file replaces the
-current dataset and recalculates the dashboard.
+The Home page evaluates each uploaded file independently with all six models.
+Each file's summary includes its row and feature counts, actual churn rates,
+predicted churn shares, and test-set precision, recall, and F1. The selected
+outcome is normalized internally to `Exited` (`1` = churned, `0` = retained).
+The sidebar's detailed-analysis selector chooses which file to use on the other
+dashboard pages.
 
 ## 3. Understand the processing
 
@@ -72,11 +73,20 @@ The app applies these steps to the loaded data:
    safely ignored by the encoder.
 
 This separation prevents information from the test set leaking into the
-preprocessing or model fitting. The Dataset Explorer reports source-data missing
-cells and exact duplicates, cleanup counts, excluded columns, retained feature
-count, and final train/test sizes.
+preprocessing or model fitting. The process is repeated independently for each
+uploaded file. The Dataset Explorer reports source-data missing cells and exact
+duplicates, cleanup counts, excluded columns, retained feature count, and final
+train/test sizes.
 
 ## 4. Navigate the dashboard
+
+### Home
+
+Explains the workflow and provides a button link with a short description for
+every dashboard section. Its batch comparison evaluates all uploaded files,
+charts each model's predicted test-set churn percentage against the actual
+test-set percentage, and gives a brief metric-based description below each
+model's result.
 
 ### Research Overview
 
@@ -86,10 +96,21 @@ relationships. KPI cards show the cleaned customer count, churned and retained
 counts, churn percentage, and number of predictors retained after excluding the
 target and identifiers. The outcome chart shows the churn/retained distribution.
 
+### Full Evaluation
+
+Evaluates every uploaded file in one report. Choose a classifier and probability
+threshold to score each cleaned customer record. The report combines data
+quality and churn statistics, held-out metrics for all six models, confusion
+matrices and ROC curves, feature importance when supported, engagement tests,
+and churn breakdowns by available customer characteristics. Combined raw and
+scored-record tables can be inspected or downloaded as CSV. Holdout metrics use
+only the test split; the full-file scores also include training records and
+should not be read as unbiased performance estimates.
+
 ### Dataset Explorer
 
-Use this page to check what was loaded before interpreting model results. It
-shows the dataset source, original dimensions, missing cells, duplicate rows,
+Use this page to check the selected file before interpreting model results. It
+shows the file name, original dimensions, missing cells, duplicate rows,
 preprocessing audit, and split sizes. The schema table lists every column's data
 type, number of distinct values, and missing-value count. The preview shows the
 first 20 records. If numeric columns exist, select one to display its histogram.
@@ -202,10 +223,11 @@ engagement associations.
 
 ## Troubleshooting
 
-- **Kaggle download failed:** Use the Kaggle page above to download the CSV, then
-  upload it in the sidebar. The app displays the download error.
-- **Missing `Exited` error:** Confirm the CSV contains an `Exited` column. Values
-  must be encoded as only `0` and `1`.
+- **CSV could not be read:** Confirm each file is a valid, non-empty CSV and
+  upload it again.
+- **Outcome column is not recognized:** Choose a column with exactly two
+  non-missing values for each uploaded file. If its labels are unfamiliar,
+  select the value that means churn in the sidebar.
 - **Too few examples in a class:** Stratified splitting requires at least two
   cleaned records in each churn class. Check the target values and upload a
   sufficiently large dataset.

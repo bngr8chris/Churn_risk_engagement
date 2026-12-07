@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-import io
-import zipfile
 from typing import Any
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import requests
 import streamlit as st
 from scipy.stats import chi2_contingency
 from sklearn.compose import ColumnTransformer
@@ -45,10 +42,6 @@ DATASET_PAGE = (
     "https://www.kaggle.com/datasets/"
     "shantanudhakadd/bank-customer-churn-prediction"
 )
-DOWNLOAD_URL = (
-    "https://www.kaggle.com/api/v1/datasets/download/"
-    "shantanudhakadd/bank-customer-churn-prediction"
-)
 RANDOM_STATE = 42
 ID_COLUMNS = {"id", "customerid", "rownumber", "surname"}
 MODEL_NAMES = (
@@ -59,34 +52,49 @@ MODEL_NAMES = (
     "K-Nearest Neighbors",
     "Extra Trees",
 )
-
-
-# Dataset loading and outcome-preparation helpers.
-def _read_csv_payload(payload: bytes) -> pd.DataFrame:
-    """Read a CSV payload or the first suitable CSV from a downloaded archive."""
-    if zipfile.is_zipfile(io.BytesIO(payload)):
-        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
-            csv_names = [
-                name for name in archive.namelist()
-                if name.lower().endswith(".csv") and not name.startswith("__MACOSX/")
-            ]
-            if not csv_names:
-                raise ValueError("The downloaded archive does not contain a CSV file.")
-            preferred = next(
-                (name for name in csv_names if "churn" in name.lower()),
-                csv_names[0],
-            )
-            with archive.open(preferred) as csv_file:
-                return pd.read_csv(csv_file)
-    return pd.read_csv(io.BytesIO(payload))
-
-
-@st.cache_data(show_spinner=False)
-def download_dataset() -> pd.DataFrame:
-    """Download and cache the published Kaggle dataset as a dataframe."""
-    response = requests.get(DOWNLOAD_URL, timeout=30)
-    response.raise_for_status()
-    return _read_csv_payload(response.content)
+PAGE_LINKS = (
+    (
+        "Research Overview",
+        "Review customer, churn, retention, and feature-count statistics.",
+    ),
+    (
+        "Full Evaluation",
+        "Review every uploaded file, model, and key analysis in one report.",
+    ),
+    (
+        "Dataset Explorer",
+        "Inspect each file's schema, missing values, duplicates, and cleanup.",
+    ),
+    (
+        "Data Breakdown & Formula Analysis",
+        "Compare churn counts and rates across customer groups.",
+    ),
+    (
+        "Experiment 1: Churn Classification",
+        "Compare predictive metrics and inspect classification behavior.",
+    ),
+    (
+        "Experiment 2: Engagement & Risk",
+        "Review churn associations with activity and product engagement.",
+    ),
+    (
+        "Experiment 3: Model Churn Percentage Comparison",
+        "Compare the share each classifier predicts will churn.",
+    ),
+    (
+        "Results",
+        "Explore model scores, ROC curves, and threshold-based diagnostics.",
+    ),
+    (
+        "Statistical Analysis",
+        "Review model metrics and engagement association tests.",
+    ),
+    (
+        "Findings & Limitations",
+        "Read a concise summary and interpret results responsibly.",
+    ),
+)
+PAGES = ("Home", *(page for page, _ in PAGE_LINKS))
 
 
 def find_target(data: pd.DataFrame) -> str | None:
@@ -368,14 +376,627 @@ def heading(title: str, subtitle: str | None = None) -> None:
         st.caption(subtitle)
 
 
-def show_dataset(data: pd.DataFrame, report: dict[str, Any]) -> None:
-    """Show source-data quality, preprocessing details, schema, preview, and a numeric histogram."""
-    heading("Dataset Explorer", "Inspect the loaded source data and preprocessing audit.")
-    st.markdown(
-        f"**Source:** [Kaggle — Bank Customer Churn Prediction]({DATASET_PAGE})  \n"
-        "The app attempts a direct download; use the CSV upload in the sidebar if "
-        "Kaggle restricts access."
+def navigate_to_page(page: str) -> None:
+    """Set the selected navigation page from a home-screen link."""
+    st.session_state["selected_page"] = page
+
+
+def show_home(
+    datasets: dict[str, pd.DataFrame],
+    dataset_labels: dict[str, str],
+    target_settings: dict[str, tuple[str | None, Any]],
+) -> None:
+    """Explain the dashboard, link to each section, and compare uploaded files."""
+    heading(
+        "Welcome to the Churn Risk Engagement Dashboard",
+        "Explore customer churn patterns and compare six machine-learning models "
+        "using the CSV files you provide.",
     )
+    st.markdown(
+        "This research tool summarizes customer data, trains churn classifiers, "
+        "and reports how model predictions compare with observed churn. Results "
+        "are calculated from your uploaded files; the dashboard does not load "
+        "Kaggle data automatically."
+    )
+    st.subheader("How to use this tool")
+    instructions = st.columns(3)
+    instructions[0].markdown(
+        "**1. Upload CSV files**\n\n"
+        "Use the sidebar uploader to select one or several customer datasets."
+    )
+    instructions[1].markdown(
+        "**2. Confirm each outcome**\n\n"
+        "For every file, choose the binary churn column and which value means churn "
+        "if the labels are unfamiliar."
+    )
+    instructions[2].markdown(
+        "**3. Review the batch and details**\n\n"
+        "The home page compares every uploaded file. Choose a section below for "
+        "deeper analysis of one selected file."
+    )
+
+    st.subheader("Explore dashboard sections")
+    link_columns = st.columns(2)
+    for index, (page, description) in enumerate(PAGE_LINKS):
+        with link_columns[index % 2]:
+            st.button(
+                page,
+                key=f"home_link_{index}",
+                on_click=navigate_to_page,
+                args=(page,),
+                use_container_width=True,
+            )
+            st.caption(description)
+
+    if not datasets:
+        st.info("Upload one or more CSV files in the sidebar to begin.")
+        st.markdown(
+            f"Need a sample dataset? Download one from [Kaggle]({DATASET_PAGE}) "
+            "and upload it."
+        )
+        return
+
+    st.subheader("Batch prediction comparison")
+    st.caption(
+        "Each file is cleaned and evaluated independently with the same model "
+        "list and a stratified 80/20 split. Comparisons are descriptive; they "
+        "are not evidence that one dataset is more representative than another."
+    )
+    threshold = st.slider(
+        "Batch churn probability threshold",
+        min_value=0.05,
+        max_value=0.95,
+        value=0.50,
+        step=0.05,
+        key="home_batch_threshold",
+        help="A customer is predicted to churn when the model probability meets or exceeds this value.",
+    )
+
+    for dataset_id, data in datasets.items():
+        target_column, positive_value = target_settings[dataset_id]
+        with st.expander(dataset_labels[dataset_id], expanded=True):
+            if target_column is None:
+                st.warning(
+                    "Choose a two-value churn outcome for this file in its sidebar "
+                    "configuration before it can be evaluated."
+                )
+                continue
+            try:
+                clean, report = prepare_data(
+                    data,
+                    target_column=target_column,
+                    positive_value=positive_value,
+                )
+                if (
+                    clean["Exited"].nunique() != 2
+                    or clean["Exited"].value_counts().min() < 2
+                ):
+                    raise ValueError(
+                        "At least two examples of each outcome are needed for "
+                        "a stratified train/test split."
+                    )
+                results = train_models(clean)
+            except (ValueError, KeyError) as error:
+                st.error(f"Could not evaluate this file: {error}")
+                continue
+
+            y_test = results["y_test"]
+            actual_test_rate = float(y_test.mean())
+            overall_churn_rate = float(clean["Exited"].mean())
+            rows = []
+            for model_name in MODEL_NAMES:
+                predicted = (
+                    results["probabilities"][model_name] >= threshold
+                ).astype(int)
+                rows.append(
+                    {
+                        "Model": model_name,
+                        "Predicted churn count": int(predicted.sum()),
+                        "Predicted churn percentage": float(predicted.mean()),
+                        "Actual test-set churn percentage": actual_test_rate,
+                        "Precision": precision_score(
+                            y_test, predicted, zero_division=0
+                        ),
+                        "Recall": recall_score(y_test, predicted, zero_division=0),
+                        "F1 Score": f1_score(y_test, predicted, zero_division=0),
+                    }
+                )
+            summary = pd.DataFrame(rows)
+
+            st.markdown(
+                f"**Data profile:** {report['original_rows']:,} source rows; "
+                f"{report['clean_rows']:,} cleaned rows; "
+                f"{len(report['features'])} predictor features; "
+                f"{report['duplicates']:,} duplicate rows removed; "
+                f"{percent(overall_churn_rate)} overall cleaned-data churn."
+            )
+            fig = px.bar(
+                summary,
+                x="Model",
+                y="Predicted churn percentage",
+                color="Model",
+                range_y=[0, 1],
+                hover_data=[
+                    "Predicted churn count",
+                    "Actual test-set churn percentage",
+                    "Precision",
+                    "Recall",
+                    "F1 Score",
+                ],
+                labels={
+                    "Predicted churn percentage": "Share of test customers predicted to churn"
+                },
+            )
+            fig.add_hline(
+                y=actual_test_rate,
+                line_dash="dash",
+                line_color="#333",
+                annotation_text=f"Actual test churn: {actual_test_rate:.1%}",
+                annotation_position="top left",
+            )
+            fig.update_yaxes(tickformat=".0%")
+            fig.update_layout(showlegend=False, height=360, margin=dict(t=40, b=20))
+            st.plotly_chart(fig, use_container_width=True)
+            st.dataframe(
+                summary.style.format(
+                    {
+                        "Predicted churn percentage": "{:.1%}",
+                        "Actual test-set churn percentage": "{:.1%}",
+                        "Precision": "{:.3f}",
+                        "Recall": "{:.3f}",
+                        "F1 Score": "{:.3f}",
+                    }
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.subheader("What each model predicted")
+            for row in rows:
+                st.markdown(
+                    f"**{row['Model']}:** predicts "
+                    f"{row['Predicted churn count']:,} of {len(y_test):,} test "
+                    f"customers ({row['Predicted churn percentage']:.1%}) may churn."
+                )
+                st.caption(
+                    f"Reference statistics: observed churn in the test set was "
+                    f"{actual_test_rate:.1%}; overall cleaned-data churn was "
+                    f"{overall_churn_rate:.1%}. On {len(y_test):,} held-out "
+                    f"customers from {report['clean_rows']:,} cleaned records "
+                    f"and {len(report['features'])} predictors, this model's "
+                    f"precision was {row['Precision']:.3f}, recall "
+                    f"{row['Recall']:.3f}, and F1 score {row['F1 Score']:.3f}."
+                )
+
+
+def show_full_evaluation(
+    datasets: dict[str, pd.DataFrame],
+    dataset_labels: dict[str, str],
+    target_settings: dict[str, tuple[str | None, Any]],
+) -> None:
+    """Present all uploaded files, model comparisons, and scored records together."""
+    heading(
+        "Full Evaluation",
+        "Review every uploaded file, model comparison, and key churn analysis in one report.",
+    )
+    if not datasets:
+        st.info("Upload one or more CSV files in the sidebar to run a full evaluation.")
+        return
+
+    selected_model = st.selectbox(
+        "Model to use for churn scoring",
+        MODEL_NAMES,
+        key="full_evaluation_model",
+        help="The chosen model scores each eligible row. Holdout metrics report its evaluation performance.",
+    )
+    threshold = st.slider(
+        "Churn probability threshold",
+        min_value=0.05,
+        max_value=0.95,
+        value=0.50,
+        step=0.05,
+        key="full_evaluation_threshold",
+        help="Rows at or above this probability are classified as likely to churn.",
+    )
+
+    source_column = "Evaluation source file"
+    while any(source_column in frame.columns for frame in datasets.values()):
+        source_column = f"_{source_column}"
+    raw_files = []
+    for dataset_id, data in datasets.items():
+        raw = data.copy()
+        raw.insert(0, source_column, dataset_labels[dataset_id])
+        raw_files.append(raw)
+    all_raw = pd.concat(raw_files, ignore_index=True, sort=False)
+    with st.expander("All original uploaded data", expanded=False):
+        st.caption(
+            "This combined table preserves the uploaded rows before deduplication "
+            "or missing-target cleanup."
+        )
+        st.dataframe(all_raw, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download all original data as CSV",
+            data=all_raw.to_csv(index=False).encode("utf-8"),
+            file_name="uploaded_customer_data.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+    evaluations: list[dict[str, Any]] = []
+    scored_files: list[pd.DataFrame] = []
+    for dataset_id, data in datasets.items():
+        target_column, positive_value = target_settings[dataset_id]
+        if target_column is None:
+            st.warning(
+                f"{dataset_labels[dataset_id]}: choose a two-value churn outcome "
+                "in the sidebar to include this file."
+            )
+            continue
+        try:
+            clean, report = prepare_data(
+                data,
+                target_column=target_column,
+                positive_value=positive_value,
+            )
+            if (
+                clean["Exited"].nunique() != 2
+                or clean["Exited"].value_counts().min() < 2
+            ):
+                raise ValueError(
+                    "At least two examples of each outcome are needed for "
+                    "a stratified train/test split."
+                )
+            results = train_models(clean)
+        except (ValueError, KeyError) as error:
+            st.error(f"{dataset_labels[dataset_id]} could not be evaluated: {error}")
+            continue
+
+        model_metrics = []
+        for model_name in MODEL_NAMES:
+            test_prediction = (
+                results["probabilities"][model_name] >= threshold
+            ).astype(int)
+            model_metrics.append(
+                {
+                    "Model": model_name,
+                    "Accuracy": accuracy_score(results["y_test"], test_prediction),
+                    "Precision": precision_score(
+                        results["y_test"], test_prediction, zero_division=0
+                    ),
+                    "Recall": recall_score(
+                        results["y_test"], test_prediction, zero_division=0
+                    ),
+                    "F1 Score": f1_score(
+                        results["y_test"], test_prediction, zero_division=0
+                    ),
+                    "ROC-AUC": results["metrics"][model_name]["ROC-AUC"],
+                    "Test churn %": float(test_prediction.mean()),
+                }
+            )
+        comparison = pd.DataFrame(model_metrics)
+        selected_test_result = comparison.loc[
+            comparison["Model"] == selected_model
+        ].iloc[0]
+        full_probability = results["pipelines"][selected_model].predict_proba(
+            report["X"]
+        )[:, 1]
+        full_prediction = (full_probability >= threshold).astype(int)
+        scored = clean.copy()
+        scored.insert(0, source_column, dataset_labels[dataset_id])
+        scored["Predicted churn probability"] = full_probability
+        scored["Predicted churn"] = full_prediction
+        scored_files.append(scored)
+        evaluations.append(
+            {
+                "label": dataset_labels[dataset_id],
+                "clean": clean,
+                "report": report,
+                "results": results,
+                "comparison": comparison,
+                "selected_test_result": selected_test_result,
+                "full_prediction": full_prediction,
+            }
+        )
+
+    if not evaluations:
+        st.warning("No uploaded files are ready for evaluation.")
+        return
+
+    overall_rows = []
+    for evaluation in evaluations:
+        clean = evaluation["clean"]
+        report = evaluation["report"]
+        predicted = evaluation["full_prediction"]
+        overall_rows.append(
+            {
+                "File": evaluation["label"],
+                "Source rows": report["original_rows"],
+                "Cleaned rows": report["clean_rows"],
+                "Features": len(report["features"]),
+                "Observed churn %": float(clean["Exited"].mean()),
+                "Predicted churn count": int(predicted.sum()),
+                "Predicted churn %": float(predicted.mean()),
+                "Selected model test F1": float(
+                    evaluation["selected_test_result"]["F1 Score"]
+                ),
+            }
+        )
+    st.subheader("All-file evaluation summary")
+    st.dataframe(
+        pd.DataFrame(overall_rows).style.format(
+            {
+                "Observed churn %": "{:.1%}",
+                "Predicted churn %": "{:.1%}",
+                "Selected model test F1": "{:.3f}",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    for evaluation in evaluations:
+        report = evaluation["report"]
+        clean = evaluation["clean"]
+        selected_result = evaluation["selected_test_result"]
+        with st.expander(f"Complete evaluation: {evaluation['label']}", expanded=True):
+            st.subheader("Data quality and churn")
+            stats = st.columns(5)
+            stats[0].metric("Source rows", f"{report['original_rows']:,}")
+            stats[1].metric("Cleaned rows", f"{report['clean_rows']:,}")
+            stats[2].metric("Missing cells", f"{report['missing_total']:,}")
+            stats[3].metric("Duplicate rows", f"{report['duplicates']:,}")
+            stats[4].metric("Predictor features", len(report["features"]))
+            st.markdown(
+                f"Observed churn is **{percent(float(clean['Exited'].mean()))}** "
+                f"({int(clean['Exited'].sum()):,} of {len(clean):,} cleaned "
+                f"records). Rows removed for missing outcomes: "
+                f"**{report['target_missing']:,}**."
+            )
+
+            st.subheader(f"Selected model: {selected_model}")
+            metrics = st.columns(5)
+            metrics[0].metric("Test accuracy", f"{selected_result['Accuracy']:.3f}")
+            metrics[1].metric("Test precision", f"{selected_result['Precision']:.3f}")
+            metrics[2].metric("Test recall", f"{selected_result['Recall']:.3f}")
+            metrics[3].metric("Test F1", f"{selected_result['F1 Score']:.3f}")
+            metrics[4].metric("Test ROC-AUC", f"{selected_result['ROC-AUC']:.3f}")
+            full_prediction = evaluation["full_prediction"]
+            st.markdown(
+                f"At a **{threshold:.0%}** threshold, this model marks "
+                f"**{int(full_prediction.sum()):,} of {len(clean):,}** eligible "
+                f"records ({full_prediction.mean():.1%}) as likely to churn. "
+                "Full-file predictions include customers from the training split; "
+                "the test metrics above use only held-out customers."
+            )
+
+            st.subheader("All-model test comparison")
+            st.dataframe(
+                evaluation["comparison"].style.format(
+                    {
+                        "Accuracy": "{:.3f}",
+                        "Precision": "{:.3f}",
+                        "Recall": "{:.3f}",
+                        "F1 Score": "{:.3f}",
+                        "ROC-AUC": "{:.3f}",
+                        "Test churn %": "{:.1%}",
+                    }
+                ).highlight_max(
+                    subset=["Accuracy", "Precision", "Recall", "F1 Score", "ROC-AUC"],
+                    color="#d9f2e6",
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.subheader("Held-out classification diagnostics")
+            diagnostic_left, diagnostic_right = st.columns(2)
+            with diagnostic_left:
+                selected_test_prediction = (
+                    evaluation["results"]["probabilities"][selected_model]
+                    >= threshold
+                ).astype(int)
+                matrix = confusion_matrix(
+                    evaluation["results"]["y_test"],
+                    selected_test_prediction,
+                    labels=[0, 1],
+                )
+                matrix_figure = px.imshow(
+                    matrix,
+                    text_auto=True,
+                    x=["Predicted retained", "Predicted churn"],
+                    y=["Actual retained", "Actual churn"],
+                    color_continuous_scale="Blues",
+                    aspect="auto",
+                )
+                matrix_figure.update_layout(
+                    title="Selected-model confusion matrix",
+                    coloraxis_showscale=False,
+                    height=350,
+                )
+                st.plotly_chart(matrix_figure, use_container_width=True)
+            with diagnostic_right:
+                roc_figure = go.Figure()
+                for model_name in MODEL_NAMES:
+                    false_positive_rate, true_positive_rate, _ = roc_curve(
+                        evaluation["results"]["y_test"],
+                        evaluation["results"]["probabilities"][model_name],
+                    )
+                    roc_figure.add_trace(
+                        go.Scatter(
+                            x=false_positive_rate,
+                            y=true_positive_rate,
+                            mode="lines",
+                            name=model_name,
+                        )
+                    )
+                roc_figure.add_trace(
+                    go.Scatter(
+                        x=[0, 1],
+                        y=[0, 1],
+                        mode="lines",
+                        name="Chance",
+                        line=dict(dash="dash", color="#999"),
+                    )
+                )
+                roc_figure.update_layout(
+                    title="ROC curves",
+                    xaxis_title="False positive rate",
+                    yaxis_title="True positive rate",
+                    height=350,
+                    margin=dict(t=40, b=20),
+                )
+                st.plotly_chart(roc_figure, use_container_width=True)
+
+            importance = feature_importance(
+                evaluation["results"]["pipelines"][selected_model]
+            )
+            if importance is not None:
+                st.subheader("Selected-model feature importance")
+                importance_chart = px.bar(
+                    importance.sort_values("Importance"),
+                    x="Importance",
+                    y="Feature",
+                    orientation="h",
+                    color="Importance",
+                    color_continuous_scale="Blues",
+                )
+                importance_chart.update_layout(
+                    height=max(300, len(importance) * 24),
+                    margin=dict(t=20, b=20),
+                )
+                st.plotly_chart(importance_chart, use_container_width=True)
+            else:
+                st.info(
+                    f"{selected_model} does not expose built-in feature importance."
+                )
+
+            engagement_rows = []
+            for column in ("IsActiveMember", "NumOfProducts"):
+                if column not in clean:
+                    continue
+                factor_data = clean.dropna(subset=[column])
+                if factor_data.empty:
+                    continue
+                test = association_test(factor_data, column)
+                engagement_rows.append(
+                    {
+                        "Engagement measure": column,
+                        "Chi-square": test["chi2"],
+                        "p-value": test["p"],
+                        "Cramér's V": test["cramers_v"],
+                    }
+                )
+            st.subheader("Engagement and churn association")
+            if engagement_rows:
+                st.dataframe(
+                    pd.DataFrame(engagement_rows).style.format(
+                        {
+                            "Chi-square": "{:.3f}",
+                            "p-value": "{:.4g}",
+                            "Cramér's V": "{:.3f}",
+                        }
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.caption(
+                    "These chi-square tests and Cramér's V values describe "
+                    "unadjusted associations; they do not establish causality."
+                )
+            else:
+                st.info("No usable activity or product-engagement columns were found.")
+
+            st.subheader("Customer-group churn breakdowns")
+            for column in (
+                "Age",
+                "Geography",
+                "Gender",
+                "Balance",
+                "NumOfProducts",
+                "IsActiveMember",
+            ):
+                if column not in clean:
+                    continue
+                group_data = clean[[column, "Exited"]].dropna().copy()
+                if group_data.empty:
+                    continue
+                if column == "Age" and pd.api.types.is_numeric_dtype(group_data[column]):
+                    group_data["Group"] = pd.cut(
+                        group_data[column],
+                        bins=[-float("inf"), 30, 40, 50, 60, float("inf")],
+                        labels=["≤30", "31–40", "41–50", "51–60", "61+"],
+                    )
+                elif (
+                    column == "Balance"
+                    and pd.api.types.is_numeric_dtype(group_data[column])
+                ):
+                    try:
+                        group_data["Group"] = pd.qcut(
+                            group_data[column], q=5, duplicates="drop"
+                        ).astype(str)
+                    except ValueError:
+                        group_data["Group"] = group_data[column].astype(str)
+                else:
+                    group_data["Group"] = group_data[column].astype(str)
+                grouped = (
+                    group_data.groupby("Group", observed=True)["Exited"]
+                    .agg(customers="size", churn_rate="mean")
+                    .reset_index()
+                )
+                st.markdown(f"**Churn breakdown by {column}**")
+                breakdown_chart = px.bar(
+                    grouped,
+                    x="Group",
+                    y="churn_rate",
+                    hover_data=["customers"],
+                    color="churn_rate",
+                    color_continuous_scale="OrRd",
+                    labels={
+                        "Group": column,
+                        "churn_rate": "Churn percentage",
+                        "customers": "Customer count",
+                    },
+                )
+                breakdown_chart.update_yaxes(tickformat=".0%")
+                breakdown_chart.update_layout(
+                    height=300,
+                    margin=dict(t=20, b=20),
+                    coloraxis_showscale=False,
+                )
+                st.plotly_chart(breakdown_chart, use_container_width=True)
+                st.dataframe(
+                    grouped.style.format({"churn_rate": "{:.1%}"}),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+    all_scored = pd.concat(scored_files, ignore_index=True, sort=False)
+    with st.expander("All scored customer records", expanded=False):
+        st.caption(
+            "Combined cleaned records include the normalized actual outcome and "
+            "the selected model's probability and churn classification."
+        )
+        st.dataframe(all_scored, use_container_width=True, hide_index=True)
+        st.download_button(
+            "Download all scored records as CSV",
+            data=all_scored.to_csv(index=False).encode("utf-8"),
+            file_name="churn_full_evaluation.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    st.caption(
+        "Predictions and engagement statistics describe these uploaded samples. "
+        "They are not causal findings or externally validated production results."
+    )
+
+
+def show_dataset(
+    data: pd.DataFrame,
+    report: dict[str, Any],
+    source_label: str,
+) -> None:
+    """Show source-data quality, preprocessing details, schema, preview, and a numeric histogram."""
+    heading("Dataset Explorer", f"Inspect {source_label} and its preprocessing audit.")
+    st.markdown(f"**Uploaded file:** {source_label}")
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Original rows", f"{report['original_rows']:,}")
     with col1:
@@ -458,7 +1079,11 @@ def show_dataset(data: pd.DataFrame, report: dict[str, Any]) -> None:
             st.plotly_chart(fig, use_container_width=True)
 
 
-def show_overview(data: pd.DataFrame, report: dict[str, Any]) -> None:
+def show_overview(
+    data: pd.DataFrame,
+    report: dict[str, Any],
+    source_label: str,
+) -> None:
     """Summarize research objectives, customer KPIs, and the churn/retention split."""
     heading(
         "Predicting Bank Customer Churn Using Machine Learning and Customer Engagement Analysis",
@@ -496,9 +1121,9 @@ def show_overview(data: pd.DataFrame, report: dict[str, Any]) -> None:
     fig.update_layout(height=330, margin=dict(t=20, b=20))
     st.plotly_chart(fig, use_container_width=True)
     st.caption(
-        f"Dataset source: Kaggle. Source file contains {report['original_rows']:,} "
+        f"Dataset source: {source_label}. The file contains {report['original_rows']:,} "
         f"rows and {report['original_columns']} columns; all displayed rates are "
-        "calculated from the currently loaded data."
+        "calculated from this file."
     )
 
 
@@ -1258,8 +1883,8 @@ def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
     )
     st.subheader("Limitations")
     st.markdown(
-        "- The Kaggle dataset is a single, historical, anonymized dataset; its "
-        "sample may not represent other banks, periods, or customer populations.\n"
+        "- Uploaded datasets may be historical, incomplete, or unrepresentative "
+        "of other banks, periods, or customer populations.\n"
         "- A random holdout estimates performance on a similar distribution; it "
         "does not test future-period deployment or concept drift.\n"
         "- Class weighting and a default 0.5 probability threshold influence "
@@ -1276,7 +1901,7 @@ def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
 
 
 def main() -> None:
-    """Build the Streamlit sidebar, validate the selected data, and route page views."""
+    """Build navigation, load CSV batches, and route the selected dashboard view."""
     st.markdown(
         """
         <style>
@@ -1289,99 +1914,132 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
-    # Sidebar: accept a CSV or download, then let users confirm the binary target.
+    datasets: dict[str, pd.DataFrame] = {}
+    dataset_labels: dict[str, str] = {}
     with st.sidebar:
         st.title("Churn Research")
         st.caption("Machine learning · customer engagement")
-        uploaded = st.file_uploader("Upload a customer CSV", type=["csv"])
-        if st.button("Load Kaggle dataset", use_container_width=True):
+        uploaded_files = st.file_uploader(
+            "Upload one or more customer CSV files",
+            type=["csv"],
+            accept_multiple_files=True,
+        )
+        name_counts: dict[str, int] = {}
+        for uploaded in uploaded_files:
             try:
-                st.session_state["source_data"] = download_dataset()
-                st.session_state["source_label"] = "Kaggle"
-            except (requests.RequestException, ValueError, zipfile.BadZipFile) as error:
-                st.error(
-                    "Could not download the Kaggle dataset. Kaggle may require "
-                    f"authentication; upload the CSV instead. Details: {error}"
-                )
-        if uploaded is not None:
-            try:
-                st.session_state["source_data"] = pd.read_csv(uploaded)
-                st.session_state["source_label"] = uploaded.name
+                data = pd.read_csv(uploaded)
             except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as error:
-                st.error(f"Could not read the uploaded CSV: {error}")
-        data = st.session_state.get("source_data")
-        if data is None:
-            st.warning("Load the Kaggle dataset or upload its CSV to begin.")
-            st.markdown(f"[Open dataset source]({DATASET_PAGE})")
-            return
-        st.caption(f"Loaded: {st.session_state.get('source_label', 'CSV')}")
-        candidate_targets = [
-            column for column in data.columns
-            if column.strip().lower() not in ID_COLUMNS
-            and data[column].dropna().nunique() == 2
-        ]
-        detected_target = find_target(data)
-        target_options = ["— Select outcome column —", *candidate_targets]
-        selected_target = st.selectbox(
-            "Outcome column",
-            target_options,
-            index=(
-                target_options.index(detected_target)
-                if detected_target in target_options
-                else 0
-            ),
-            help="Choose the field that indicates whether a customer churned or stayed.",
-        )
-        target_column = (
-            selected_target
-            if selected_target != "— Select outcome column —"
-            else None
-        )
-        positive_value = None
-        if target_column is not None and _recognized_target_mapping(data[target_column]) is None:
-            target_values = data[target_column].dropna().unique().tolist()
-            positive_value = st.selectbox(
-                "Which value means churn?",
-                target_values,
-                format_func=str,
-                help="The selected value is treated as churned; the other value is treated as retained.",
+                st.error(f"Could not read {uploaded.name}: {error}")
+                continue
+            occurrence = name_counts.get(uploaded.name, 0) + 1
+            name_counts[uploaded.name] = occurrence
+            dataset_id = f"{uploaded.name}::{occurrence}"
+            datasets[dataset_id] = data
+            dataset_labels[dataset_id] = (
+                uploaded.name if occurrence == 1 else f"{uploaded.name} ({occurrence})"
             )
-        with st.popover("Upload facts", use_container_width=True):
-            st.write(f"**Rows:** {len(data):,}")
-            st.write(f"**Columns:** {len(data.columns):,}")
-            st.write(f"**Missing cells:** {int(data.isna().sum().sum()):,}")
-            st.write(f"**Duplicate rows:** {int(data.duplicated().sum()):,}")
-            if target_column is None:
-                st.warning("Select a two-value outcome column in the sidebar.")
-            else:
-                target_mapping = _recognized_target_mapping(data[target_column])
-                if target_mapping is not None:
-                    churned = int(data[target_column].map(target_mapping).fillna(0).sum())
-                else:
-                    churned = int(data[target_column].eq(positive_value).sum())
-                st.write(f"**Outcome field:** {target_column}")
-                st.write(f"**Churned records:** {churned:,}")
-        # Each radio option routes to one page renderer below.
-        pages = [
-            "Research Overview",
-            "Dataset Explorer",
-            "Data Breakdown & Formula Analysis",
-            "Experiment 1: Churn Classification",
-            "Experiment 2: Engagement & Risk",
-            "Experiment 3: Model Churn Percentage Comparison",
-            "Results",
-            "Statistical Analysis",
-            "Findings & Limitations",
-        ]
-        page = st.radio("Navigate", pages, label_visibility="collapsed")
 
-    # Do not run analysis until a usable binary outcome has been selected.
+        target_settings: dict[str, tuple[str | None, Any]] = {}
+        if datasets:
+            if st.session_state.get("active_dataset") not in datasets:
+                st.session_state["active_dataset"] = next(iter(datasets))
+            st.selectbox(
+                "File for detailed analysis",
+                list(datasets),
+                format_func=dataset_labels.__getitem__,
+                key="active_dataset",
+            )
+            st.caption(f"{len(datasets)} file(s) ready for analysis.")
+
+            for dataset_id, data in datasets.items():
+                label = dataset_labels[dataset_id]
+                candidates = [
+                    column for column in data.columns
+                    if str(column).strip().lower() not in ID_COLUMNS
+                    and data[column].dropna().nunique() == 2
+                ]
+                detected_target = find_target(data)
+                target_options = ["— Select outcome column —", *candidates]
+                target_key = f"target_column_{dataset_id}"
+                if st.session_state.get(target_key) not in target_options:
+                    st.session_state[target_key] = (
+                        detected_target
+                        if detected_target in candidates
+                        else target_options[0]
+                    )
+
+                with st.expander(
+                    f"Outcome setup: {label}",
+                    expanded=dataset_id == st.session_state["active_dataset"],
+                ):
+                    selected_target = st.selectbox(
+                        "Churn outcome column",
+                        target_options,
+                        key=target_key,
+                        help="Choose the field that indicates whether a customer churned or stayed.",
+                    )
+                    target_column = (
+                        selected_target
+                        if selected_target != target_options[0]
+                        else None
+                    )
+                    positive_value = None
+                    if (
+                        target_column is not None
+                        and _recognized_target_mapping(data[target_column]) is None
+                    ):
+                        target_values = data[target_column].dropna().unique().tolist()
+                        positive_key = f"positive_value_{dataset_id}"
+                        if (
+                            target_values
+                            and st.session_state.get(positive_key) not in target_values
+                        ):
+                            st.session_state[positive_key] = target_values[0]
+                        if target_values:
+                            positive_value = st.selectbox(
+                                "Which value means churn?",
+                                target_values,
+                                format_func=str,
+                                key=positive_key,
+                                help="The selected value is treated as churned; the other value is treated as retained.",
+                            )
+                    target_settings[dataset_id] = (target_column, positive_value)
+        else:
+            st.info("Upload CSV files to enable analysis.")
+
+        if st.session_state.get("selected_page") not in PAGES:
+            st.session_state["selected_page"] = "Home"
+        page = st.radio(
+            "Navigate",
+            PAGES,
+            key="selected_page",
+            label_visibility="collapsed",
+        )
+
+    if page == "Home":
+        show_home(datasets, dataset_labels, target_settings)
+        return
+    if page == "Full Evaluation":
+        show_full_evaluation(datasets, dataset_labels, target_settings)
+        return
+    if not datasets:
+        st.warning("Upload one or more CSV files in the sidebar before opening this section.")
+        return
+
+    dataset_id = st.session_state["active_dataset"]
+    data = datasets[dataset_id]
+    source_label = dataset_labels[dataset_id]
+    target_column, positive_value = target_settings[dataset_id]
     if target_column is None:
         st.warning(
-            "Unable to analyze this dataset until you select a two-value outcome "
-            "column. Choose the field representing churn or retention in the sidebar."
+            f"Choose a two-value outcome column for {source_label} in the sidebar."
         )
-        if not candidate_targets:
+        candidates = [
+            column for column in data.columns
+            if str(column).strip().lower() not in ID_COLUMNS
+            and data[column].dropna().nunique() == 2
+        ]
+        if not candidates:
             st.info(
                 "No columns with exactly two non-missing values were found. "
                 "Check that the uploaded CSV contains an outcome field."
@@ -1401,9 +2059,9 @@ def main() -> None:
                 "a stratified train/test split."
             )
         if page == "Research Overview":
-            show_overview(clean, report)
+            show_overview(clean, report, source_label)
         elif page == "Dataset Explorer":
-            show_dataset(data, report)
+            show_dataset(data, report, source_label)
         elif page == "Data Breakdown & Formula Analysis":
             show_data_comparison(clean)
         else:
