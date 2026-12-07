@@ -950,6 +950,81 @@ def show_engagement(data: pd.DataFrame) -> None:
     )
 
 
+def show_model_churn_comparison(results: dict[str, Any]) -> None:
+    """Compare each model's predicted churn share with the held-out actual rate."""
+    heading(
+        "Experiment 3: Model Churn Percentage Comparison",
+        "Compare the share of test customers each classifier predicts will churn.",
+    )
+    st.markdown(
+        "All models are evaluated on the same held-out customers. The predicted "
+        "churn percentage is the share of those customers whose estimated churn "
+        "probability meets the selected threshold; the actual test-set percentage "
+        "is shown as a reference."
+    )
+    threshold = st.slider(
+        "Churn probability threshold",
+        min_value=0.05,
+        max_value=0.95,
+        value=0.50,
+        step=0.05,
+        key="experiment_three_threshold",
+        help="A customer is predicted to churn when a model's probability meets or exceeds this value.",
+    )
+    actual_rate = float(results["y_test"].mean())
+    summary_rows = []
+    for model_name in MODEL_NAMES:
+        predicted_churn = results["probabilities"][model_name] >= threshold
+        summary_rows.append(
+            {
+                "Model": model_name,
+                "Predicted churn count": int(predicted_churn.sum()),
+                "Predicted churn percentage": float(predicted_churn.mean()),
+                "Actual test-set churn percentage": actual_rate,
+            }
+        )
+    summary = pd.DataFrame(summary_rows)
+
+    fig = px.bar(
+        summary,
+        x="Model",
+        y="Predicted churn percentage",
+        color="Model",
+        range_y=[0, 1],
+        labels={"Predicted churn percentage": "Customers predicted to churn"},
+        hover_data={
+            "Predicted churn count": True,
+            "Predicted churn percentage": ":.1%",
+            "Actual test-set churn percentage": ":.1%",
+        },
+    )
+    fig.add_hline(
+        y=actual_rate,
+        line_dash="dash",
+        line_color="#333",
+        annotation_text=f"Actual test-set churn: {actual_rate:.1%}",
+        annotation_position="top left",
+    )
+    fig.update_yaxes(tickformat=".0%")
+    fig.update_layout(showlegend=False, height=420, margin=dict(t=40, b=20))
+    st.plotly_chart(fig, use_container_width=True)
+    st.dataframe(
+        summary.style.format(
+            {
+                "Predicted churn percentage": "{:.1%}",
+                "Actual test-set churn percentage": "{:.1%}",
+            }
+        ),
+        use_container_width=True,
+        hide_index=True,
+    )
+    st.caption(
+        "A model's predicted churn percentage is not its accuracy or a causal "
+        "estimate. It depends on the selected threshold and the class balance "
+        "of this test set."
+    )
+
+
 def show_statistics(data: pd.DataFrame, results: dict[str, Any]) -> None:
     """Show model-score overview and chi-square tests for supported engagement factors."""
     heading("Statistical Analysis", "Model metrics and engagement association tests.")
@@ -1293,6 +1368,7 @@ def main() -> None:
             "Data Breakdown & Formula Analysis",
             "Experiment 1: Churn Classification",
             "Experiment 2: Engagement & Risk",
+            "Experiment 3: Model Churn Percentage Comparison",
             "Results",
             "Statistical Analysis",
             "Findings & Limitations",
@@ -1336,6 +1412,8 @@ def main() -> None:
                 show_experiment_one(clean, results)
             elif page == "Experiment 2: Engagement & Risk":
                 show_engagement(clean)
+            elif page == "Experiment 3: Model Churn Percentage Comparison":
+                show_model_churn_comparison(results)
             elif page == "Results":
                 show_model_results(results)
             elif page == "Statistical Analysis":

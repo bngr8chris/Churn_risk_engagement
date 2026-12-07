@@ -149,6 +149,14 @@ observational comparisons and may be affected by confounding.
 If neither engagement column is available, the app explains that the engagement
 analysis cannot be calculated. If only one is present, it reports that measure.
 
+### Experiment 3: Model Churn Percentage Comparison
+
+Compares the percentage and count of held-out test customers each of the six
+classifiers predicts will churn at a shared, adjustable probability threshold.
+The chart includes the actual churn percentage in the same test set as a
+reference. Predicted churn percentage is not a model-performance metric and
+depends on the threshold; it should not be interpreted as a causal estimate.
+
 ### Model Performance
 
 Provides the model comparison and inspection views from Experiment 1, including
