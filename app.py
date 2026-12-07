@@ -11,7 +11,11 @@ import requests
 import streamlit as st
 from scipy.stats import chi2_contingency
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    ExtraTreesClassifier,
+    RandomForestClassifier,
+)
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -24,6 +28,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
@@ -46,9 +51,17 @@ DOWNLOAD_URL = (
 )
 RANDOM_STATE = 42
 ID_COLUMNS = {"id", "customerid", "rownumber", "surname"}
-MODEL_NAMES = ("Logistic Regression", "Decision Tree", "Random Forest")
+MODEL_NAMES = (
+    "Logistic Regression",
+    "Decision Tree",
+    "Random Forest",
+    "AdaBoost",
+    "K-Nearest Neighbors",
+    "Extra Trees",
+)
 
 
+# Dataset loading and outcome-preparation helpers.
 def _read_csv_payload(payload: bytes) -> pd.DataFrame:
     """Read a CSV payload or the first suitable CSV from a downloaded archive."""
     if zipfile.is_zipfile(io.BytesIO(payload)):
@@ -70,12 +83,14 @@ def _read_csv_payload(payload: bytes) -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def download_dataset() -> pd.DataFrame:
+    """Download and cache the published Kaggle dataset as a dataframe."""
     response = requests.get(DOWNLOAD_URL, timeout=30)
     response.raise_for_status()
     return _read_csv_payload(response.content)
 
 
 def find_target(data: pd.DataFrame) -> str | None:
+    """Find a likely binary outcome column by matching normalized target names."""
     target_names = {
         "exited",
         "churn",
@@ -101,6 +116,7 @@ def find_target(data: pd.DataFrame) -> str | None:
 def _recognized_target_mapping(
     values: pd.Series,
 ) -> dict[Any, int] | None:
+    """Return a churn-positive 1 / retained 0 mapping for familiar binary labels."""
     unique_values = values.dropna().unique().tolist()
     if len(unique_values) != 2:
         return None
@@ -120,6 +136,11 @@ def prepare_data(
     target_column: str | None = None,
     positive_value: Any = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Clean rows, normalize the target to ``Exited``, and separate predictors.
+
+    The returned report contains the cleaned frame, feature matrix and labels,
+    plus row/missing/duplicate counts used by the Dataset Explorer.
+    """
     target = target_column or find_target(data)
     if target is None:
         raise ValueError(
@@ -181,7 +202,9 @@ def prepare_data(
     return clean, report
 
 
+# Model preprocessing and shared train/test evaluation.
 def build_preprocessor(features: pd.DataFrame) -> ColumnTransformer:
+    """Create imputation/scaling for numeric features and encoding for categories."""
     categorical = features.select_dtypes(
         include=["object", "category", "bool", "string"]
     ).columns.tolist()
@@ -220,8 +243,14 @@ def build_preprocessor(features: pd.DataFrame) -> ColumnTransformer:
     return ColumnTransformer(transformers=transformers, remainder="drop")
 
 
-@st.cache_resource(show_spinner="Training and evaluating the three models…")
+@st.cache_resource(show_spinner="Training and evaluating the six models…")
 def train_models(data: pd.DataFrame) -> dict[str, Any]:
+    """Train six classifiers on one stratified split and return predictions/scores.
+
+    Each preprocessing step is fitted inside its model pipeline on training data.
+    The result mapping keeps the same test labels for every model so their metrics
+    and probability-based comparisons are directly comparable.
+    """
     _, report = prepare_data(data)
     X_train, X_test, y_train, y_test = train_test_split(
         report["X"],
@@ -238,6 +267,22 @@ def train_models(data: pd.DataFrame) -> dict[str, Any]:
             class_weight="balanced", random_state=RANDOM_STATE
         ),
         "Random Forest": RandomForestClassifier(
+            n_estimators=300,
+            class_weight="balanced",
+            random_state=RANDOM_STATE,
+            n_jobs=-1,
+        ),
+        "AdaBoost": AdaBoostClassifier(
+            n_estimators=100,
+            learning_rate=0.5,
+            random_state=RANDOM_STATE,
+        ),
+        "K-Nearest Neighbors": KNeighborsClassifier(
+            n_neighbors=min(5, len(X_train)),
+            weights="uniform",
+            n_jobs=-1,
+        ),
+        "Extra Trees": ExtraTreesClassifier(
             n_estimators=300,
             class_weight="balanced",
             random_state=RANDOM_STATE,
@@ -276,7 +321,8 @@ def train_models(data: pd.DataFrame) -> dict[str, Any]:
     return results
 
 
-def feature_importance(pipeline: Pipeline) -> pd.DataFrame:
+def feature_importance(pipeline: Pipeline) -> pd.DataFrame | None:
+    """Return the top 15 logistic coefficients/tree importances, or ``None`` if unsupported."""
     preprocessor = pipeline.named_steps["preprocess"]
     estimator = pipeline.named_steps["model"]
     names = preprocessor.get_feature_names_out()
@@ -292,13 +338,16 @@ def feature_importance(pipeline: Pipeline) -> pd.DataFrame:
         output["Direction"] = output["Coefficient"].map(
             lambda value: "Higher churn odds" if value > 0 else "Lower churn odds"
         )
-    else:
+    elif hasattr(estimator, "feature_importances_"):
         values = estimator.feature_importances_
         output = pd.DataFrame({"Feature": names, "Importance": values})
+    else:
+        return None
     return output.sort_values("Importance", ascending=False).head(15)
 
 
 def association_test(data: pd.DataFrame, factor: str) -> dict[str, float]:
+    """Measure target association with a categorical factor using chi-square and Cramér's V."""
     table = pd.crosstab(data[factor], data["Exited"])
     chi2, p_value, _, _ = chi2_contingency(table)
     n = table.to_numpy().sum()
@@ -308,16 +357,19 @@ def association_test(data: pd.DataFrame, factor: str) -> dict[str, float]:
 
 
 def percent(value: float) -> str:
+    """Format a fractional value as a percentage for KPI cards."""
     return f"{value:.1%}"
 
 
 def heading(title: str, subtitle: str | None = None) -> None:
+    """Render a consistent title and optional subtitle for a page section."""
     st.title(title)
     if subtitle:
         st.caption(subtitle)
 
 
 def show_dataset(data: pd.DataFrame, report: dict[str, Any]) -> None:
+    """Show source-data quality, preprocessing details, schema, preview, and a numeric histogram."""
     heading("Dataset Explorer", "Inspect the loaded source data and preprocessing audit.")
     st.markdown(
         f"**Source:** [Kaggle — Bank Customer Churn Prediction]({DATASET_PAGE})  \n"
@@ -407,6 +459,7 @@ def show_dataset(data: pd.DataFrame, report: dict[str, Any]) -> None:
 
 
 def show_overview(data: pd.DataFrame, report: dict[str, Any]) -> None:
+    """Summarize research objectives, customer KPIs, and the churn/retention split."""
     heading(
         "Predicting Bank Customer Churn Using Machine Learning and Customer Engagement Analysis",
         "A reproducible, data-driven investigation of customer attrition and engagement.",
@@ -414,7 +467,7 @@ def show_overview(data: pd.DataFrame, report: dict[str, Any]) -> None:
     st.markdown("### Research objectives")
     objectives = [
         "Determine whether customer demographics and banking characteristics can predict attrition.",
-        "Compare three supervised machine-learning classification models.",
+        "Compare six supervised machine-learning classification models.",
         "Investigate whether customer inactivity is associated with increased churn risk.",
         "Examine whether banking product relationships influence customer retention.",
     ]
@@ -450,6 +503,7 @@ def show_overview(data: pd.DataFrame, report: dict[str, Any]) -> None:
 
 
 def show_experiment_one(data: pd.DataFrame, results: dict[str, Any]) -> None:
+    """Compare classifier scores and show selected-model diagnostics and feature context."""
     heading(
         "Experiment 1: Customer Churn Classification",
         "Research question: Can demographic and banking attributes predict customer churn?",
@@ -471,6 +525,54 @@ def show_experiment_one(data: pd.DataFrame, results: dict[str, Any]) -> None:
         ),
         use_container_width=True,
     )
+    st.subheader("Additional model comparison tabs")
+    extra_model_tabs = st.tabs(["AdaBoost", "K-Nearest Neighbors", "Extra Trees"])
+    with extra_model_tabs[0]:
+        st.markdown(
+            "AdaBoost combines sequential weak learners, giving more weight to "
+            "examples that earlier learners misclassified."
+        )
+        st.latex(
+            r"F_M(x)=\sum_{m=1}^{M}\alpha_m h_m(x),\qquad "
+            r"\alpha_m=\eta\left[\ln\left(\frac{1-\epsilon_m}{\epsilon_m}\right)"
+            r"+\ln(K-1)\right]"
+        )
+        st.caption(
+            "Here, εₘ is learner m's weighted classification error, η is the "
+            "learning rate, and K is the number of classes."
+        )
+        st.metric(
+            "Test F1 score", f"{metric_frame.loc['AdaBoost', 'F1 Score']:.3f}"
+        )
+    with extra_model_tabs[1]:
+        st.markdown(
+            "K-Nearest Neighbors assigns a class from the majority vote among "
+            "the five closest training examples (or all examples for very small "
+            "datasets)."
+        )
+        st.latex(
+            r"\hat{y}(x)=\underset{c\in\{0,1\}}{\arg\max}"
+            r"\sum_{i\in N_k(x)}\mathbf{1}(y_i=c)"
+        )
+        st.caption("Numeric features are scaled before distance calculations.")
+        st.metric(
+            "Test F1 score",
+            f"{metric_frame.loc['K-Nearest Neighbors', 'F1 Score']:.3f}",
+        )
+    with extra_model_tabs[2]:
+        st.markdown(
+            "Extra Trees averages predictions from randomized decision trees "
+            "to reduce reliance on any single tree."
+        )
+        st.latex(
+            r"\hat{P}(y=c\mid x)=\frac{1}{T}\sum_{t=1}^{T}"
+            r"\hat{P}_t(y=c\mid x)"
+        )
+        st.caption("Each tree uses randomized split thresholds and feature subsets.")
+        st.metric(
+            "Test F1 score",
+            f"{metric_frame.loc['Extra Trees', 'F1 Score']:.3f}",
+        )
     model_name = st.selectbox("Inspect a model", MODEL_NAMES, key="exp1_model")
     metrics = results["metrics"][model_name]
     cards = st.columns(5)
@@ -566,31 +668,216 @@ def show_experiment_one(data: pd.DataFrame, results: dict[str, Any]) -> None:
 
     st.subheader(f"Feature importance — {model_name}")
     importance = feature_importance(results["pipelines"][model_name])
-    fig = px.bar(
-        importance.sort_values("Importance"),
-        x="Importance",
-        y="Feature",
-        orientation="h",
-        color="Importance",
-        color_continuous_scale="Blues",
-    )
-    fig.update_layout(height=max(360, 26 * len(importance)), coloraxis_showscale=False)
-    st.plotly_chart(fig, use_container_width=True)
-    if "Coefficient" in importance:
-        st.caption(
-            "Logistic Regression importance is absolute standardized coefficient "
-            "magnitude; the table below also reports coefficient direction."
-        )
-        st.dataframe(
-            importance[["Feature", "Coefficient", "Direction"]],
-            hide_index=True,
-            use_container_width=True,
+    if importance is None:
+        st.info(
+            "Feature importance is not available for K-Nearest Neighbors; "
+            "the model compares distances to the training examples instead."
         )
     else:
-        st.caption("Tree-based importance is impurity-based and is not causal evidence.")
+        fig = px.bar(
+            importance.sort_values("Importance"),
+            x="Importance",
+            y="Feature",
+            orientation="h",
+            color="Importance",
+            color_continuous_scale="Blues",
+        )
+        fig.update_layout(
+            height=max(360, 26 * len(importance)), coloraxis_showscale=False
+        )
+        st.plotly_chart(fig, use_container_width=True)
+        if "Coefficient" in importance:
+            st.caption(
+                "Logistic Regression importance is absolute standardized coefficient "
+                "magnitude; the table below also reports coefficient direction."
+            )
+            st.dataframe(
+                importance[["Feature", "Coefficient", "Direction"]],
+                hide_index=True,
+                use_container_width=True,
+            )
+        else:
+            st.caption(
+                "Tree-based importance is impurity-based and is not causal evidence."
+            )
+
+
+def show_model_results(results: dict[str, Any]) -> None:
+    """Render an interactive comparison of already-trained churn classifiers.
+
+    ``results`` is the mapping returned by :func:`train_models`. This view reads
+    ``y_test`` as the common ground truth, ``probabilities`` as each model's
+    estimated churn probabilities, and ``metrics`` for each model's ROC-AUC.
+    It does not fit models again: Streamlit reruns this function when a user
+    changes a control, reusing the cached test predictions and probabilities.
+
+    The user can:
+    - choose which classifiers appear in the comparison;
+    - choose the metric used to rank those classifiers;
+    - set the probability cutoff that converts churn probability into a class;
+    - inspect one selected model's confusion matrix and the selected models'
+      ROC curves.
+
+    Accuracy, precision, recall, F1, and the confusion matrix use labels
+    recalculated at the selected cutoff. ROC-AUC uses the full probability
+    rankings, so it remains constant as the cutoff changes.
+    """
+    heading(
+        "Results: Interactive Model Comparison",
+        "Select models, compare test-set metrics, and adjust the churn decision threshold.",
+    )
+    st.markdown(
+        "All scores use the same held-out test set. Changing the threshold updates "
+        "the predicted churn labels, so accuracy, precision, recall, and F1 may change."
+    )
+    selected_models = st.multiselect(
+        "Models to compare",
+        MODEL_NAMES,
+        default=list(MODEL_NAMES),
+        key="results_models",
+    )
+    # Do not build a comparison table or rank a winner when the model list is empty.
+    if not selected_models:
+        st.warning("Select at least one model to display results.")
+        return
+
+    metric_names = ("Accuracy", "Precision", "Recall", "F1 Score", "ROC-AUC")
+    selected_metric = st.selectbox(
+        "Rank models by",
+        metric_names,
+        index=metric_names.index("F1 Score"),
+        key="results_metric",
+    )
+    threshold = st.slider(
+        "Churn probability threshold",
+        min_value=0.05,
+        max_value=0.95,
+        value=0.50,
+        step=0.05,
+        key="results_threshold",
+        help="Customers at or above this probability are classified as likely to churn.",
+    )
+    st.latex(
+        r"\hat{y}_i=\begin{cases}1 & \text{if } \hat{P}(Exited_i=1)\geq\tau\\"
+        r"0 & \text{otherwise}\end{cases}"
+    )
+    y_true = results["y_test"]
+    comparison: dict[str, dict[str, float]] = {}
+    predictions: dict[str, Any] = {}
+    for model_name in selected_models:
+        # Apply the user's cutoff to probabilities so all models use the same
+        # decision rule, even if an estimator's built-in predict threshold differs.
+        prediction = (results["probabilities"][model_name] >= threshold).astype(int)
+        predictions[model_name] = prediction
+        comparison[model_name] = {
+            "Accuracy": accuracy_score(y_true, prediction),
+            "Precision": precision_score(y_true, prediction, zero_division=0),
+            "Recall": recall_score(y_true, prediction, zero_division=0),
+            "F1 Score": f1_score(y_true, prediction, zero_division=0),
+            # AUC evaluates probability ranking over all possible cutoffs.
+            "ROC-AUC": results["metrics"][model_name]["ROC-AUC"],
+        }
+
+    metric_frame = pd.DataFrame(comparison).T
+    # Every listed metric is higher-is-better, so the selected column can be ranked directly.
+    best_model = metric_frame[selected_metric].idxmax()
+    st.success(
+        f"Best selected model by {selected_metric}: **{best_model}** "
+        f"({metric_frame.loc[best_model, selected_metric]:.3f})."
+    )
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Test-set score comparison")
+        fig = px.bar(
+            metric_frame.reset_index(names="Model"),
+            x="Model",
+            y=selected_metric,
+            color="Model",
+            range_y=[0, 1],
+            labels={selected_metric: selected_metric},
+        )
+        fig.update_layout(showlegend=False, height=350, margin=dict(t=20, b=20))
+        st.plotly_chart(fig, use_container_width=True)
+    with right:
+        st.subheader("Detailed test-set results")
+        st.dataframe(
+            metric_frame.style.format("{:.3f}").highlight_max(
+                subset=list(metric_frame.columns), color="#d9f2e6"
+            ),
+            use_container_width=True,
+        )
+
+    st.subheader("Inspect test predictions")
+    inspected_model = st.selectbox(
+        "Model diagnostics",
+        selected_models,
+        key="results_inspect_model",
+    )
+    diagnostic_left, diagnostic_right = st.columns(2)
+    with diagnostic_left:
+        st.markdown("**Confusion matrix at the selected threshold**")
+        # The matrix uses the same thresholded labels used in the score table.
+        matrix = confusion_matrix(
+            y_true, predictions[inspected_model], labels=[0, 1]
+        )
+        fig = px.imshow(
+            matrix,
+            text_auto=True,
+            x=["Predicted retained", "Predicted churn"],
+            y=["Actual retained", "Actual churn"],
+            color_continuous_scale="Blues",
+            aspect="auto",
+        )
+        fig.update_layout(height=350, coloraxis_showscale=False)
+        st.plotly_chart(fig, use_container_width=True)
+    with diagnostic_right:
+        st.markdown("**ROC curves (threshold independent)**")
+        fig = go.Figure()
+        for model_name in selected_models:
+            # roc_curve sweeps across probability cutoffs; the slider only changes
+            # the single operating point used for the confusion matrix and other scores.
+            false_positive_rate, true_positive_rate, _ = roc_curve(
+                y_true, results["probabilities"][model_name]
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=false_positive_rate,
+                    y=true_positive_rate,
+                    mode="lines",
+                    name=model_name,
+                )
+            )
+        fig.add_trace(
+            go.Scatter(
+                x=[0, 1],
+                y=[0, 1],
+                mode="lines",
+                name="Chance",
+                line=dict(dash="dash", color="#999"),
+            )
+        )
+        fig.update_layout(
+            xaxis_title="False positive rate",
+            yaxis_title="True positive rate",
+            height=350,
+            margin=dict(t=20, b=20),
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+    with st.expander("Metric formulas"):
+        st.latex(r"\text{Accuracy}=\frac{TP+TN}{TP+TN+FP+FN}")
+        st.latex(r"\text{Precision}=\frac{TP}{TP+FP}")
+        st.latex(r"\text{Recall}=\frac{TP}{TP+FN}")
+        st.latex(r"\text{F1}=2\cdot\frac{\text{Precision}\cdot\text{Recall}}"
+                 r"{\text{Precision}+\text{Recall}}")
+        st.caption(
+            "ROC-AUC is the area under the ROC curve and does not change with the "
+            "selected classification threshold."
+        )
 
 
 def show_engagement(data: pd.DataFrame) -> None:
+    """Compare churn across available activity/product indicators and test associations."""
     heading(
         "Experiment 2: Customer Engagement and Churn Risk",
         "Research question: Is customer engagement significantly associated with attrition?",
@@ -664,6 +951,7 @@ def show_engagement(data: pd.DataFrame) -> None:
 
 
 def show_statistics(data: pd.DataFrame, results: dict[str, Any]) -> None:
+    """Show model-score overview and chi-square tests for supported engagement factors."""
     heading("Statistical Analysis", "Model metrics and engagement association tests.")
     st.subheader("Test-set model metrics")
     metrics = pd.DataFrame(results["metrics"]).T.reset_index(names="Model")
@@ -698,6 +986,12 @@ def show_statistics(data: pd.DataFrame, results: dict[str, Any]) -> None:
 
 
 def show_data_comparison(data: pd.DataFrame) -> None:
+    """Let users compare churn counts/rates across one or two chosen data dimensions.
+
+    Numeric dimensions with enough distinct values are quantile-binned for
+    readability. The page shows a chart, group summary table, formulas, and
+    interpretation guidance for the selected comparison.
+    """
     heading(
         "Data Breakdown & Formula Analysis",
         "Build multiple comparisons, review formulas, and connect patterns across variables.",
@@ -735,6 +1029,7 @@ def show_data_comparison(data: pd.DataFrame) -> None:
         key="comparison_metric",
     )
 
+    # Quantile bins keep high-cardinality numeric breakdowns readable.
     def prepare_group(column: str) -> pd.Series:
         values = data[column]
         if column in numeric_columns:
@@ -755,6 +1050,7 @@ def show_data_comparison(data: pd.DataFrame) -> None:
 
     frame = frame.dropna()
     grouped_columns = ["Primary"] + (["Secondary"] if secondary != "None" else [])
+    # Aggregate class counts first, then derive each group's churn and retention rates.
     summary = (
         frame.groupby(grouped_columns, observed=True, dropna=False)["Exited"]
         .agg(
@@ -851,6 +1147,7 @@ def show_data_comparison(data: pd.DataFrame) -> None:
 
 
 def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
+    """Summarize the best-F1 model, available engagement tests, and study limitations."""
     heading("Research Findings and Limitations")
     metric_frame = pd.DataFrame(results["metrics"]).T
     winner = metric_frame["F1 Score"].idxmax()
@@ -878,7 +1175,7 @@ def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
     )
     st.markdown(
         f"- **Classification:** {winner} has the highest test-set F1 score "
-        f"({metric_frame.loc[winner, 'F1 Score']:.3f}) among the three evaluated "
+        f"({metric_frame.loc[winner, 'F1 Score']:.3f}) among the six evaluated "
         "models. The experiment dashboard reports precision, recall and ROC-AUC "
         "to make the trade-offs visible.\n"
         f"{engagement_text}\n"
@@ -904,6 +1201,7 @@ def show_findings(data: pd.DataFrame, results: dict[str, Any]) -> None:
 
 
 def main() -> None:
+    """Build the Streamlit sidebar, validate the selected data, and route page views."""
     st.markdown(
         """
         <style>
@@ -916,6 +1214,7 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
+    # Sidebar: accept a CSV or download, then let users confirm the binary target.
     with st.sidebar:
         st.title("Churn Research")
         st.caption("Machine learning · customer engagement")
@@ -987,18 +1286,20 @@ def main() -> None:
                     churned = int(data[target_column].eq(positive_value).sum())
                 st.write(f"**Outcome field:** {target_column}")
                 st.write(f"**Churned records:** {churned:,}")
+        # Each radio option routes to one page renderer below.
         pages = [
             "Research Overview",
             "Dataset Explorer",
             "Data Breakdown & Formula Analysis",
             "Experiment 1: Churn Classification",
             "Experiment 2: Engagement & Risk",
-            "Model Performance",
+            "Results",
             "Statistical Analysis",
             "Findings & Limitations",
         ]
         page = st.radio("Navigate", pages, label_visibility="collapsed")
 
+    # Do not run analysis until a usable binary outcome has been selected.
     if target_column is None:
         st.warning(
             "Unable to analyze this dataset until you select a two-value outcome "
@@ -1011,6 +1312,7 @@ def main() -> None:
             )
         return
 
+    # Normalize the target once, then render the requested feature page.
     try:
         clean, report = prepare_data(
             data,
@@ -1034,13 +1336,13 @@ def main() -> None:
                 show_experiment_one(clean, results)
             elif page == "Experiment 2: Engagement & Risk":
                 show_engagement(clean)
-            elif page == "Model Performance":
-                show_experiment_one(clean, results)
+            elif page == "Results":
+                show_model_results(results)
             elif page == "Statistical Analysis":
                 show_statistics(clean, results)
             else:
                 show_findings(clean, results)
-            if page in {"Experiment 1: Churn Classification", "Model Performance"}:
+            if page in {"Experiment 1: Churn Classification", "Results"}:
                 st.caption(
                     f"Split sizes — train: {results['train_size']:,}; "
                     f"test: {results['test_size']:,}."
